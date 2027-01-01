@@ -13,8 +13,9 @@ import java.net.URL
 /// дальше запускается системный установщик.
 object UpdateChecker {
 
-    private const val LATEST_RELEASE_API =
-        "https://api.github.com/repos/Eric-1dev/DnsShield/releases/latest"
+    private const val REPO = "Eric-1dev/DnsShield"
+    private const val LATEST_RELEASE_PAGE = "https://github.com/$REPO/releases/latest"
+    private const val LATEST_RELEASE_API = "https://api.github.com/repos/$REPO/releases/latest"
 
     data class LatestRelease(
         val version: String,
@@ -26,6 +27,47 @@ object UpdateChecker {
     /// Блокирующий запрос; возвращает null, если сети/GitHub нет или
     /// релизов ещё не было.
     fun fetchLatest(): LatestRelease? {
+        // Основной путь — редирект на страницу тега: api.github.com без
+        // токена даёт 60 запросов в час на IP, а за мобильным NAT IP общий
+        // на тысячи устройств, и проверка стабильно падала с 403.
+        return fetchViaRedirect() ?: fetchViaApi()
+    }
+
+    /// github.com/<repo>/releases/latest отдаёт 302 на /releases/tag/<тег>,
+    /// пока есть хотя бы один релиз. Имя APK в CI детерминировано
+    /// (`DnsShield-<версия>.apk`), поэтому ссылку собираем сами — без API.
+    private fun fetchViaRedirect(): LatestRelease? {
+        return try {
+            val connection = (URL(LATEST_RELEASE_PAGE).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "DnsShield/${BuildConfig.VERSION_NAME}")
+            }
+            try {
+                val code = connection.responseCode
+                // 200 — релизов нет, GitHub показывает страницу списка.
+                if (code !in 300..399) return null
+                val location = connection.getHeaderField("Location") ?: return null
+                val tag = Regex("/releases/tag/([^/?#]+)").find(location)?.groupValues?.get(1)
+                    ?: return null
+                val version = tag.removePrefix("v")
+                LatestRelease(
+                    version = version,
+                    htmlUrl = "https://github.com/$REPO/releases/tag/$tag",
+                    apkUrl = "https://github.com/$REPO/releases/download/$tag/DnsShield-$version.apk",
+                )
+            } finally {
+                connection.disconnect()
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("DnsShield", "Проверка обновлений через редирект: ${e.message}")
+            null
+        }
+    }
+
+    /// Запасной путь — API со списком вложений релиза.
+    private fun fetchViaApi(): LatestRelease? {
         return try {
             val connection = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10_000
