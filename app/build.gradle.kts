@@ -8,17 +8,33 @@ android {
     namespace = "com.dnsshield"
     compileSdk = 34
 
+    // Постоянный ключ подписи лежит в корне репозитория. Без него CI-сборки
+    // подписывались случайным debug-кейсом каждого прогона, и обновление
+    // с установленной версии падало с конфликтом подписей.
+    signingConfigs {
+        create("dnsshield") {
+            storeFile = rootProject.file("dnsshield.jks")
+            storePassword = "dnsshield"
+            keyAlias = "dnsshield"
+            keyPassword = "dnsshield"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.dnsshield"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = (project.findProperty("versionName") as String?) ?: "1.0.2"
+        versionCode = 4
+        versionName = (project.findProperty("versionName") as String?) ?: "1.0.3"
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("dnsshield")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("dnsshield")
         }
     }
 
