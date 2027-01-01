@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFFFFF">
+    <!-- Щит с перечёркиванием: маленький значок уведомления.
+         На таком размере буквы слипаются, поэтому здесь только щит и черта. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2 L20,5 L20,11 C20,16.5 16.6,20.7 12,22 C7.4,20.7 4,16.5 4,11 L4,5 Z" />
+    <path
+        android:strokeColor="#FFE53935"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:pathData="M6.5,15.5 L17.5,8.5" />
+</vector>

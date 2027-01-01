@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DnsShield — макет экрана</title>
+<style>
+  :root {
+    --primary: #6750a4;
+    --on-surface: #1c1b1f;
+    --on-surface-var: #49454f;
+    --outline: #79747e;
+    --surface: #fef7ff;
+    --surface-var: #f3edf7;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    font-family: "Segoe UI", Roboto, sans-serif;
+    background: #2b2930;
+    display: flex; justify-content: center; padding: 24px 0;
+  }
+  .phone {
+    width: 412px; background: var(--surface); border-radius: 28px;
+    overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,.5);
+    min-height: 860px;
+  }
+  .topbar {
+    height: 64px; display: flex; align-items: center; padding: 0 16px;
+    background: var(--surface);
+  }
+  .topbar .title { font-size: 22px; font-weight: 400; color: var(--on-surface); }
+  .content { padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+  .card {
+    background: var(--surface-var); border-radius: 16px; padding: 20px;
+  }
+  .card h2 { font-size: 16px; font-weight: 500; color: var(--on-surface); margin-bottom: 8px; }
+  .muted { font-size: 13px; color: var(--on-surface-var); line-height: 1.4; }
+  .row { display: flex; align-items: center; justify-content: space-between; }
+  .subtitle { font-size: 14px; color: var(--on-surface-var); margin-top: 2px; }
+
+  /* Switch */
+  .switch { width: 52px; height: 32px; border-radius: 16px; background: var(--primary); position: relative; flex-shrink: 0; }
+  .switch .thumb { position: absolute; right: 3px; top: 3px; width: 26px; height: 26px; border-radius: 50%; background: #fff; }
+  .switch.off { background: var(--surface-var); border: 2px solid var(--outline); }
+  .switch.off .thumb { left: 3px; right: auto; background: var(--outline); }
+
+  /* Stats */
+  .stats { display: flex; gap: 32px; margin: 8px 0; }
+  .stat b { font-size: 22px; font-weight: 700; color: var(--on-surface); display: block; }
+  .stat span { font-size: 12px; color: var(--on-surface-var); }
+
+  /* TextField */
+  .field {
+    border: 1px solid var(--outline); border-radius: 4px; padding: 16px 16px 14px;
+    margin: 12px 0 8px; position: relative; background: transparent;
+  }
+  .field label { position: absolute; top: -8px; left: 12px; background: var(--surface-var); padding: 0 4px; font-size: 12px; color: var(--on-surface-var); }
+  .field .value { font-size: 16px; color: var(--on-surface); }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--primary); color: #fff; border: none; border-radius: 20px;
+    padding: 10px 24px; font-size: 14px; font-weight: 500; cursor: pointer;
+  }
+  .btn.outlined { background: transparent; color: var(--primary); border: 1px solid var(--outline); }
+
+  /* Checkbox */
+  .checkrow { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+  .checkbox { width: 18px; height: 18px; border-radius: 3px; background: var(--primary); position: relative; flex-shrink: 0; }
+  .checkbox::after { content: "✓"; color: #fff; font-size: 13px; position: absolute; left: 3px; top: -1px; }
+
+  .badge { display:inline-block; background:#e8def8; color:#4a4459; border-radius:8px; padding:2px 8px; font-size:12px; margin-left:8px;}
+  .note { text-align:center; color:#999; font-size:12px; padding: 12px; }
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="topbar"><span class="title">DnsShield</span></div>
+  <div class="content">
+
+    <!-- Главный переключатель -->
+    <div class="card">
+      <div class="row">
+        <div>
+          <h2 style="margin-bottom:2px">Блокировка рекламы</h2>
+          <div class="subtitle">Включена</div>
+        </div>
+        <div class="switch"><div class="thumb"></div></div>
+      </div>
+    </div>
+
+    <!-- Статистика -->
+    <div class="card">
+      <h2>Статистика</h2>
+      <div class="stats">
+        <div class="stat"><b>1 284</b><span>Запросов</span></div>
+        <div class="stat"><b>37</b><span>Заблокировано</span></div>
+        <div class="stat"><b>98 412</b><span>Правил</span></div>
+      </div>
+      <div class="muted">Список от 31.12.2026 18:45</div>
+    </div>
+
+    <!-- DNS-сервер -->
+    <div class="card">
+      <h2>DNS-сервер</h2>
+      <div class="muted">Адрес для незаблокированных запросов. Пусто — автоматически: серверы текущей сети, при сбое 1.1.1.1 / 9.9.9.9 / 8.8.8.8.</div>
+      <div class="field">
+        <label>Например, 1.1.1.1</label>
+        <div class="value">1.1.1.1</div>
+      </div>
+      <button class="btn">Сохранить DNS</button>
+    </div>
+
+    <!-- Список рекламы -->
+    <div class="card">
+      <h2>Список рекламы</h2>
+      <div class="muted">AdGuard DNS Filter + ваши домены из custom-domains.txt (в /data/data/com.dnsshield/files). Обновляется раз в сутки.</div>
+      <div style="margin-top:12px"><button class="btn outlined">Обновить сейчас</button></div>
+    </div>
+
+    <!-- Обновления -->
+    <div class="card">
+      <h2>Обновления</h2>
+      <div class="muted">Текущая версия: 1.0.0</div>
+      <div style="margin-top:8px; font-size:14px;">Вышла версия 1.1.0</div>
+      <div style="margin-top:8px"><button class="btn">Скачать 1.1.0</button></div>
+      <div class="checkrow">
+        <div class="checkbox"></div>
+        <span class="muted">Проверять обновления автоматически (раз в 5 часов)</span>
+      </div>
+      <button class="btn outlined">Проверить сейчас</button>
+    </div>
+
+    <div class="note">Макет экрана DnsShield (Material3, светлая тема)</div>
+  </div>
+</div>
+</body>
+</html>
