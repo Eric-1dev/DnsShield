@@ -46,7 +46,7 @@ class DnsTcpHandler(
 
     private val conns = ConcurrentHashMap<Key, Conn>()
 
-    fun handle(packet: ByteArray, ipStart: Int) {
+    fun handle(packet: ByteArray, ipStart: Int, isEthernet: Boolean) {
         val ihl = (packet[ipStart].toInt() and 0x0F) * 4
         val tcp = ipStart + ihl
         if (packet.size < tcp + 20) return
@@ -77,7 +77,7 @@ class DnsTcpHandler(
             )
             conns[key] = c
             // SYN-ACK: соединение установлено с точки зрения приложения.
-            send(c, c.localSeq, seq + 1, 0x12, ByteArray(0))
+            send(c, c.localSeq, seq + 1, 0x12, ByteArray(0), isEthernet)
             return
         }
         conn.lastUsed = now
@@ -87,16 +87,31 @@ class DnsTcpHandler(
             return
         }
         if (flags and 0x01 != 0) { // FIN — закрываем и свою сторону.
-            send(conn, conn.localSeq + 1 + conn.sentToApp, conn.appNextSeq, 0x11, ByteArray(0))
+            send(conn, conn.localSeq + 1 + conn.sentToApp, conn.appNextSeq, 0x11, ByteArray(0), isEthernet)
             conns.remove(key)
+            return
+        }
+        if (flags and 0x02 != 0 && flags and 0x10 == 0) {
+            // Повторный SYN: первый SYN-ACK мог потеряться. Без этого
+            // ответного пакета приложение висит на ретрансляции SYN, а
+            // 198.18.0.2 — единственный DNS-сервер у VPN, запаса нет.
+            send(conn, conn.localSeq, seq + 1, 0x12, ByteArray(0), isEthernet)
             return
         }
 
         val payloadStart = tcp + dataOffset
         val payloadLen = packet.size - payloadStart
         if (payloadLen <= 0) return
+
+        // Ретранслированный сегмент данных: номера уже обработаны, повторно
+        // кладём в буфер нельзя — поток бы задвоился и DNS-ответы поехали.
+        // Отвечаем чистым ACK, как настоящий сервер.
+        if (seq < conn.appNextSeq) {
+            send(conn, conn.localSeq + 1 + conn.sentToApp, seq + payloadLen, 0x10, ByteArray(0), isEthernet)
+            return
+        }
         conn.buffer.write(packet, payloadStart, payloadLen)
-        conn.appNextSeq += payloadLen
+        conn.appNextSeq = seq + payloadLen
 
         // Разбираем полные сообщения [длина][DNS] и отвечаем на каждое.
         val data = conn.buffer.toByteArray()
@@ -112,7 +127,7 @@ class DnsTcpHandler(
             framed[0] = (response.size ushr 8).toByte()
             framed[1] = (response.size and 0xFF).toByte()
             System.arraycopy(response, 0, framed, 2, response.size)
-            send(conn, conn.localSeq + 1 + conn.sentToApp, conn.appNextSeq, 0x18, framed)
+            send(conn, conn.localSeq + 1 + conn.sentToApp, conn.appNextSeq, 0x18, framed, isEthernet)
         }
         // Отдаём обработанное обратно в буфер (недокачанное хвостом).
         conn.buffer.reset()
@@ -131,8 +146,17 @@ class DnsTcpHandler(
 
     /// Собирает TCP-сегмент ответа и впрыскивает его в TUN. [seq] — номер
     /// последовательности сегмента (для SYN это localSeq, для данных
-    /// localSeq + 1 + уже отправлено байт).
-    private fun send(conn: Conn, seq: Int, ack: Int, flags: Int, payload: ByteArray) {
+    /// localSeq + 1 + уже отправлено байт). [isEthernet] — часть прошивок
+    /// (ГУ) отдаёт в TUN Ethernet-кадры: тогда и обратно впрыскиваем кадр
+    /// с Ethernet-заголовком, иначе сырой IP пакет до приложения не дойдёт.
+    private fun send(
+        conn: Conn,
+        seq: Int,
+        ack: Int,
+        flags: Int,
+        payload: ByteArray,
+        isEthernet: Boolean,
+    ) {
         val seg = ByteArray(20 + payload.size)
         putU16(seg, 0, conn.dstPort) // порт 53 виртуального DNS — источник
         putU16(seg, 2, conn.srcPort) // порт приложения — получатель
@@ -147,10 +171,18 @@ class DnsTcpHandler(
         putU16(seg, 16, tcpChecksum(conn.dstIp, conn.srcIp, seg))
         conn.sentToApp += payload.size
 
-        // Сырой IP-пакет: Android TUN принимает именно их.
+        val ethLength = if (isEthernet) 14 else 0
         val total = 20 + seg.size
-        val frame = ByteArray(total)
-        val ip = 0
+        val frame = ByteArray(ethLength + total)
+        if (isEthernet) {
+            // Кадр обратно приложению: получатель — MAC приложения,
+            // источник — MAC туннеля (оба запомнены при первом кадре).
+            System.arraycopy(conn.appMac, 0, frame, 0, 6)
+            System.arraycopy(conn.tunMac, 0, frame, 6, 6)
+            frame[12] = 0x08
+            frame[13] = 0x00 // Ethernet type: IPv4
+        }
+        val ip = ethLength
         frame[ip] = 0x45
         frame[ip + 2] = (total ushr 8).toByte()
         frame[ip + 3] = (total and 0xFF).toByte()

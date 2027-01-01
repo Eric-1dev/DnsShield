@@ -59,7 +59,11 @@ class DnsShieldService : VpnService() {
     private val upstream = lazy { UpstreamDns(this) }
     private val activeFilter = AtomicReference(DomainFilter.EMPTY)
 
-    private fun newWorkers() = Executors.newFixedThreadPool(4)
+    /// Воркеры обработки кадров. Потков больше, чем раньше: DNS-запросы
+    /// приходят всплесками (открытие страницы — сразу десяток), а каждый
+    /// может ждать апстрим секунды; на пуле из четырёх очередь наглухо
+    /// забивалась и DNS «глох».
+    private fun newWorkers() = Executors.newFixedThreadPool(16)
 
     override fun onCreate() {
         super.onCreate()
@@ -214,7 +218,7 @@ class DnsShieldService : VpnService() {
                     } else {
                         // Не-DNS: проксим через физическую сеть, иначе на
                         // прошивках с тотальным маршрутом интернет умрёт.
-                        forwarder?.handleUdp(packet, ipStart)
+                        forwarder?.handleUdp(packet, ipStart, isEthernet)
                     }
                 }
                 6 -> { // TCP
@@ -222,9 +226,9 @@ class DnsShieldService : VpnService() {
                     if (destIp.contentEquals(byteArrayOf(198.toByte(), 18, 0, 2))) {
                         // TCP-DNS к виртуальному серверу: обслуживаем сами,
                         // иначе соединения зацикливаются в форвардере.
-                        dnsTcp?.handle(packet, ipStart)
+                        dnsTcp?.handle(packet, ipStart, isEthernet)
                     } else {
-                        forwarder?.handleTcp(packet, ipStart)
+                        forwarder?.handleTcp(packet, ipStart, isEthernet)
                     }
                 }
                 // ICMP и прочее пропускаем молча.
@@ -268,6 +272,9 @@ class DnsShieldService : VpnService() {
         val question = DnsWire.parseQuestion(query)
         val blockedResponse = if (!filter.isEmpty && question != null && filter.isBlocked(question.name)) {
             blockedQueries.incrementAndGet()
+            // В лог имя домена: без него невозможно диагностировать ложные
+            // срабатывания фильтра (logcat, тег DnsShield).
+            android.util.Log.i("DnsShield", "Заблокировано: ${question.name}")
             DnsWire.buildBlockedResponse(query)
         } else {
             null

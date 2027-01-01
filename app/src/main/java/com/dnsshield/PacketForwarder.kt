@@ -50,6 +50,7 @@ class PacketForwarder(
         val socket: DatagramSocket,
         val appMac: ByteArray,
         val tunMac: ByteArray,
+        val ethernet: Boolean,
     ) {
         @Volatile
         var lastUsed: Long = System.currentTimeMillis()
@@ -59,7 +60,7 @@ class PacketForwarder(
 
     /// Датаграмма из TUN: отправляем вышестоящему серверу, ответ впрыскиваем
     /// обратно в TUN уже с адресом исходного сервера.
-    fun handleUdp(packet: ByteArray, ipStart: Int) {
+    fun handleUdp(packet: ByteArray, ipStart: Int, isEthernet: Boolean) {
         val ihl = (packet[ipStart].toInt() and 0x0F) * 4
         val udp = ipStart + ihl
         if (packet.size < udp + 8) return
@@ -80,7 +81,11 @@ class PacketForwarder(
             } catch (e: Exception) {
                 return
             }
-            flow = UdpFlow(key, socket, packet.copyOfRange(6, 12), packet.copyOfRange(0, 6))
+            flow = UdpFlow(
+                key, socket,
+                packet.copyOfRange(6, 12), packet.copyOfRange(0, 6),
+                isEthernet,
+            )
             udpFlows[key] = flow
             startUdpReader(flow)
         }
@@ -123,7 +128,10 @@ class PacketForwarder(
                     putU16(seg, 4, 8 + received.length)
                     putU16(seg, 6, 0) // контрольная сумма UDP для IPv4 не обязательна
                     System.arraycopy(received.data, 0, seg, 8, received.length)
-                    injectFrame(key.dstIp, key.srcIp, 17, seg)
+                    injectFrame(
+                        key.dstIp, key.srcIp, 17, seg,
+                        flow.ethernet, flow.appMac, flow.tunMac,
+                    )
                 }
             } catch (e: Exception) {
                 // Поток закрыт — выходим.
@@ -168,6 +176,7 @@ class PacketForwarder(
         @Volatile var sentToApp: Int,
         val appMac: ByteArray,
         val tunMac: ByteArray,
+        val ethernet: Boolean,
     ) {
         val outputStream = socket.getOutputStream()
     }
@@ -176,7 +185,7 @@ class PacketForwarder(
 
     /// TCP-сегмент из TUN: устанавливаем настоящее соединение с сервером и
     /// ретранслируем байты в обе стороны.
-    fun handleTcp(packet: ByteArray, ipStart: Int) {
+    fun handleTcp(packet: ByteArray, ipStart: Int, isEthernet: Boolean) {
         val ihl = (packet[ipStart].toInt() and 0x0F) * 4
         val tcp = ipStart + ihl
         if (packet.size < tcp + 20) return
@@ -205,6 +214,7 @@ class PacketForwarder(
             sentToApp = 0,
             appMac = packet.copyOfRange(6, 12),
             tunMac = packet.copyOfRange(0, 6),
+            ethernet = isEthernet,
         )
         try {
             // Регистрируем поток до коннекта: ретрансляции SYN приложения
@@ -335,21 +345,34 @@ class PacketForwarder(
         putU16(seg, 18, 0) // срочные
         System.arraycopy(payload, 0, seg, 20, payload.size)
         putU16(seg, 16, tcpChecksum(srcIp, dstIp, seg))
-        injectFrame(srcIp, dstIp, 6, seg)
+        injectFrame(srcIp, dstIp, 6, seg, flow.ethernet, flow.appMac, flow.tunMac)
     }
 
-    /// Собирает сырой IP-пакет (Android TUN принимает именно их, без
-    /// Ethernet-заголовка) и пишет его в туннель.
+    /// Собирает пакет для впрыска в TUN: на стандартном Android TUN принимает
+    /// сырой IP, но часть прошивок (ГУ) работает с Ethernet-кадрами — тогда
+    /// добавляем Ethernet-заголовок с MAC-адресами приложения и туннеля.
     private fun injectFrame(
         srcIp: ByteArray,
         dstIp: ByteArray,
         protocol: Int,
         transport: ByteArray,
+        ethernet: Boolean,
+        appMac: ByteArray,
+        tunMac: ByteArray,
     ) {
+        val ethLength = if (ethernet) 14 else 0
         val total = 20 + transport.size
-        val frame = ByteArray(total)
+        val frame = ByteArray(ethLength + total)
 
-        val ip = 0
+        if (ethernet) {
+            // Кадр идёт приложению: получатель — его MAC, источник — TUN.
+            System.arraycopy(appMac, 0, frame, 0, 6)
+            System.arraycopy(tunMac, 0, frame, 6, 6)
+            frame[12] = 0x08
+            frame[13] = 0x00 // Ethernet type: IPv4
+        }
+
+        val ip = ethLength
         frame[ip] = 0x45 // версия 4, заголовок 20 байт
         frame[ip + 2] = (total ushr 8).toByte()
         frame[ip + 3] = (total and 0xFF).toByte()

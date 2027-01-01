@@ -21,11 +21,18 @@ class UpstreamDns(private val context: Context) {
         private const val PER_SERVER_TIMEOUT_MS = 1_500
         private const val TOTAL_TIMEOUT_MS = 4_000
         private const val SERVERS_CACHE_MS = 30_000L
+        private const val MAX_PARALLEL = 6
         private val PUBLIC_FALLBACK = listOf("1.1.1.1", "9.9.9.9", "8.8.8.8")
     }
 
     /// Кэш подключённых UDP-сокетов по адресу сервера.
     private val sockets = ConcurrentHashMap<String, DatagramSocket>()
+
+    /// Пул для параллельного опроса серверов: кэшированный, потоки — демон,
+    /// под всплеском запросов расширяется сам и не держит сервис при остановке.
+    private val resolveExecutor = java.util.concurrent.Executors.newCachedThreadPool { r ->
+        Thread(r, "dns-upstream").apply { isDaemon = true }
+    }
 
     /// Кэш списка серверов: момент проверки и сам список.
     @Volatile
@@ -78,11 +85,18 @@ class UpstreamDns(private val context: Context) {
         }
     }
 
-    /// Пробует серверы по очереди. protect() не нужен: в TUN заведён только
-    /// маршрут виртуального DNS (198.18.0.2/32), поэтому обычные UDP-сокеты
-    /// до вышестоящих серверов в туннель не попадают и петли не возникает.
+    /// Опрашивает серверы параллельно и берёт первый валидный ответ.
+    ///
+    /// Последовательный обход с таймаутом на сервер раздувал задержку каждого
+    /// запроса: мёртвый первый сервер (операторский DNS или роутер, который
+    /// не отвечает) стоил 1.5 с на каждом запросе, под нагрузкой воркеры
+    /// сервиса забивались и DNS глох. Параллельный опрос снимает зависимость
+    /// от порядка и живости первого сервера.
+    ///
+    /// protect() не нужен: в TUN заведён только маршрут виртуального DNS
+    /// (198.18.0.2/32), поэтому обычные UDP-сокеты до вышестоящих серверов
+    /// в туннель не попадают и петли не возникает.
     fun resolve(query: ByteArray): ByteArray? {
-        val deadline = System.currentTimeMillis() + TOTAL_TIMEOUT_MS
         val candidates = servers + PUBLIC_FALLBACK.filter { it !in servers }
 
         // Сокеты ставших неактуальными серверов (сменился ручной DNS/сеть)
@@ -90,13 +104,29 @@ class UpstreamDns(private val context: Context) {
         val active = candidates.toSet()
         sockets.keys.filterNot { it in active }.forEach { closeSocket(it) }
 
-        for (server in candidates) {
-            val remaining = deadline - System.currentTimeMillis()
-            if (remaining <= 0) break
-            val response = queryServer(server, query, remaining.toInt())
-            if (response != null) return response
+        if (candidates.isEmpty()) return null
+        if (candidates.size == 1) {
+            return queryServer(candidates[0], query, PER_SERVER_TIMEOUT_MS)
         }
-        return null
+
+        // Параллельно опрашиваем до MAX_PARALLEL серверов; ответ, пришедший
+        // первым, выигрывает остальные.
+        val first = java.util.concurrent.ArrayBlockingQueue<ByteArray>(1)
+        for (server in candidates.take(MAX_PARALLEL)) {
+            resolveExecutor.execute {
+                val response = try {
+                    queryServer(server, query, PER_SERVER_TIMEOUT_MS)
+                } catch (e: Exception) {
+                    null
+                }
+                if (response != null) first.offer(response)
+            }
+        }
+        return try {
+            first.poll(TOTAL_TIMEOUT_MS.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            null
+        }
     }
 
     private fun closeSocket(server: String) {
@@ -148,6 +178,9 @@ class UpstreamDns(private val context: Context) {
                 ) {
                     buffer.copyOf(received)
                 } else {
+                    // В буфере остался ответ на старый запрос: сокет с мусором
+                    // выбрасываем, в следующий раз создадим чистый.
+                    closeSocket(server)
                     null
                 }
             }
